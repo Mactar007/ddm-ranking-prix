@@ -43,9 +43,11 @@ TIKTOK = ['nouveau gadget dakar prix', 'arrivage électroménager dakar prix', '
 PAR_RECHERCHE = 5          # articles gardés par recherche
 VENTES_MIN = 1000          # AliExpress : au moins « 1K+ sold »
 TAUX = {'£': 760, '€': 656, '$': 605, 'RM': 140}  # conversion indicative en F CFA
-# Google renvoie des pages produit, des liens google.com/goto (redirection vers une page produit) et des pages « tag » :
-# on garde tout sauf les pages de catégorie (« -cat. »), sans fiche ni argument (essai 30/10).
+# Google renvoie des pages produit, des liens google.com/goto (redirection qui change à chaque recherche) et des pages
+# « boutique », « tag » ou catégorie. Mac007 10/12 : chaque proposition doit mener DIRECTEMENT à la page du produit,
+# donc on ne garde que les vraies fiches : Shopee « …-i.<boutique>.<article> », Lazada « /products/…-i<n>.html ».
 ASIE = {'Shopee': 'shopee.com.my', 'Lazada': 'lazada.com.my'}
+FICHE_ASIE = re.compile(r'^https://(?:[a-z]+\.)?(?:shopee\.com\.my/[^?#]*-i\.\d+\.\d+|lazada\.com\.my/products/[^?#]*-i\d+(?:-s\d+)?\.html)')
 PRIX_TIKTOK = re.compile(r'(\d{1,3}(?:[ .]\d{3})+|\d{4,6}|\d{1,3}(?:[.,]\d)?\s?k)\s?(?:f\b|fr\b|frs\b|fcfa|f cfa|cfa|mil\b)', re.I)
 
 
@@ -123,10 +125,10 @@ def tiktok(session, recherche, http):
 def asie(source, recherche):
     """Pages produit Shopee / Lazada indexées par Google : note, avis, ventes et arguments de vente."""
     site = ASIE[source]
-    resultats = serper('search', {'q': f'site:{site} {recherche}', 'gl': 'my', 'hl': 'en', 'num': 10}).get('organic', [])
+    resultats = serper('search', {'q': f'site:{site} {recherche}', 'gl': 'my', 'hl': 'en', 'num': 20}).get('organic', [])
     sortie = []
     for r in resultats:
-        if not r.get('link') or '-cat.' in r['link']:
+        if not FICHE_ASIE.match(r.get('link') or ''):
             continue
         texte = f"{r.get('title', '')} {r.get('snippet', '')}"
         prix = re.search(r'RM\s?(\d[\d,]*(?:\.\d+)?)', texte)
