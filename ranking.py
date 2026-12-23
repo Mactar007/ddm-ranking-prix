@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import service_account
@@ -46,15 +46,21 @@ EXCLURE = {i.strip() for i in (os.environ.get('EXCLURE_CATEGORIES') or '').split
 # Catégories suivies seules (vide = toutes) — Mac007 13/10 : rayons prioritaires seulement
 # (Sport), pour économiser les crédits Serper.
 INCLURE = {i.strip() for i in (os.environ.get('INCLURE_CATEGORIES') or '').split(',') if i.strip()}
-# Lancements automatiques (Mac007 22/10) : on alterne Sport → gros électroménager → Sport…
+# Lancements automatiques (Mac007 22/10, 3e rayon le 23/12) : Autres rayons → Gros électroménager → Sport → …
 # Chaque rayon garde son onglet et son curseur ; on change de rayon quand son tour du
 # catalogue est terminé. Le rayon en cours est noté sur la ligne « Phase » de l'onglet « Etat ».
 ALTERNANCE = os.environ.get('ALTERNANCE') == '1'
 PHASES = {
-    'Sport': ('Autres catégories', os.environ.get('SPORT_IDS') or ''),
-    'Gros électroménager': ('Feuille 1', os.environ.get('GROS_IDS') or ''),
+    # nom : (onglet, catégories à inclure, catégories à exclure)
+    'Sport': ('Autres catégories', os.environ.get('SPORT_IDS') or '', ''),
+    'Gros électroménager': ('Feuille 1', os.environ.get('GROS_IDS') or '', ''),
+    # Tout le reste du site (Mac007 23/12) : 602 fiches n'avaient jamais été relevées, aucune rotation ne les prenait.
+    'Autres rayons': ('Autres rayons', '', f"{os.environ.get('SPORT_IDS') or ''},{os.environ.get('GROS_IDS') or ''}"),
 }
-PHASE_SUIVANTE = {'Sport': 'Gros électroménager', 'Gros électroménager': 'Sport'}
+PHASE_SUIVANTE = {'Autres rayons': 'Gros électroménager', 'Gros électroménager': 'Sport', 'Sport': 'Autres rayons'}
+# « Autres rayons » saute les fiches relevées depuis moins de 90 jours dans « Autres catégories » (tour d'octobre, tous rayons) :
+# les fiches jamais relevées passent d'abord.
+DEJA_JOURS = 90
 
 NOS_DOMAINES = ('dakardiscountmarket.com', 'dakardiscount.com')
 RESEAUX = ('facebook.', 'instagram.', 'tiktok.', 'youtube.', 'twitter.', 'x.com', 'pinterest.', 'linkedin.')
@@ -364,11 +370,28 @@ def ligne_phase(classeur):
 def choisir_phase(classeur):
     global ONGLET, INCLURE, EXCLURE
     _, phase = ligne_phase(classeur)
-    ONGLET, ids = PHASES[phase]
-    INCLURE = {i.strip() for i in ids.split(',') if i.strip()}
-    EXCLURE = set()
+    ONGLET, inclus, exclus = PHASES[phase]
+    INCLURE = {i.strip() for i in inclus.split(',') if i.strip()}
+    EXCLURE = {i.strip() for i in exclus.split(',') if i.strip()}
+    if phase == 'Autres rayons' and not EXCLURE:
+        raise SystemExit('SPORT_IDS et GROS_IDS absents : « Autres rayons » reprendrait tout le catalogue.')
     print(f'Rayon en cours : {phase} (onglet « {ONGLET} »)')
     return phase
+
+
+def deja_releves(classeur):
+    """Slugs des fiches relevées depuis moins de DEJA_JOURS jours dans « Autres catégories » (colonne N : date, O : notre lien)."""
+    limite = (date.today() - timedelta(days=DEJA_JOURS)).isoformat()
+    slugs = set()
+    for ligne in classeur.lire("'Autres catégories'!N2:O"):
+        if len(ligne) < 2:
+            continue
+        jour = ligne[0][:10]
+        if '/' in jour:
+            jour = '-'.join(reversed(jour.split('/')))
+        if jour >= limite:
+            slugs.add(ligne[1].rstrip('/').rsplit('/', 1)[-1])
+    return slugs
 
 
 def passer_a_la_phase_suivante(classeur, phase):
@@ -388,6 +411,7 @@ def main():
         classeur.creer_onglet(ONGLET)
         classeur.ecrire(f"'{ONGLET}'!A1:O1", [EN_TETES])
     curseur = Curseur(classeur)
+    deja = deja_releves(classeur) if phase == 'Autres rayons' else set()
     debut = time.time()
     try:
         while compteurs['produits'] < LIMITE:
@@ -403,6 +427,10 @@ def main():
                     curseur.avancer(produit['createdDate'])
                     compteurs['produits sautés (catégorie exclue)'] += 1
                     continue
+                if produit.get('slug') in deja:
+                    curseur.avancer(produit['createdDate'])
+                    compteurs['produits sautés (déjà relevés)'] += 1
+                    continue
                 ligne = traiter(produit, compteurs)
                 classeur.ajouter(f"'{ONGLET}'!A:O", ligne)
                 curseur.enregistrer(produit['createdDate'])
@@ -412,7 +440,7 @@ def main():
                 compteurs['tours du catalogue terminés'] += 1
                 curseur.enregistrer(DEBUT)
                 break
-        if compteurs['produits sautés (catégorie exclue)']:
+        if compteurs['produits sautés (catégorie exclue)'] or compteurs['produits sautés (déjà relevés)']:
             curseur.enregistrer(curseur.valeur)
     except ArretLancement as raison:
         print(f'Arrêt anticipé, reprise au prochain lancement : {raison}')

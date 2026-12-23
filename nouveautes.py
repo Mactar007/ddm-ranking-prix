@@ -15,6 +15,7 @@ Les journaux ne contiennent que des compteurs (dépôt public).
 """
 import json
 import re
+import time
 import urllib.parse
 from datetime import date
 
@@ -51,8 +52,13 @@ FICHE_ASIE = re.compile(r'^https://(?:[a-z]+\.)?(?:shopee\.com\.my/[^?#]*-i\.\d+
 PRIX_TIKTOK = re.compile(r'(\d{1,3}(?:[ .]\d{3})+|\d{4,6}|\d{1,3}(?:[.,]\d)?\s?k)\s?(?:f\b|fr\b|frs\b|fcfa|f cfa|cfa|mil\b)', re.I)
 
 
+DUREE_MAX = 35 * 60  # secondes ; la tâche GitHub est coupée à 45 min
+
+
 def jumia(session, recherche):
     page = session.fetch('https://www.jumia.sn/catalog/?q=' + urllib.parse.quote_plus(recherche) + '&sort=newest')
+    if not page.css('article.prd'):
+        raise RuntimeError(f'aucun article dans la page (réponse {page.status})')
     sortie = []
     for carte in page.css('article.prd')[:PAR_RECHERCHE]:
         nom, prix, lien = carte.css('.name'), carte.css('.prc'), carte.css('a.core')
@@ -154,7 +160,8 @@ def main():
     # Les liens google.com/goto (Shopee, Lazada) changent à chaque recherche : doublon repéré aussi par le titre.
     titres = {ligne[0] for ligne in classeur.lire(f"'{ONGLET}'!C2:C") if ligne}
     aujourdhui = date.today().isoformat()
-    compteurs = {'Jumia SN': 0, 'AliExpress': 0, 'TikTok': 0, 'Shopee': 0, 'Lazada': 0, 'erreurs': 0}
+    compteurs = {'Jumia SN': 0, 'AliExpress': 0, 'TikTok': 0, 'Shopee': 0, 'Lazada': 0, 'erreurs': 0, 'familles non lues': 0}
+    debut = time.time()
 
     def ecrire(famille, source, offres):
         for o in offres:
@@ -169,11 +176,20 @@ def main():
 
     with StealthySession(headless=True, solve_cloudflare=True) as session:
         http = cffi.Session(impersonate='chrome')
+        jumia_bloque = 0  # échecs de suite : à 2, Jumia nous bloque (21/12 : 45 min perdues, rapport jamais envoyé), on passe au reste
         for famille, (recherches_jumia, recherches_ali) in FAMILLES.items():
+            if time.time() - debut > DUREE_MAX:  # le rapport part toujours, même incomplet
+                compteurs['familles non lues'] += 1
+                continue
             for recherche in recherches_jumia:
+                if jumia_bloque >= 2:
+                    break
                 try:
                     ecrire(famille, 'Jumia SN', jumia(session, recherche))
-                except Exception:
+                    jumia_bloque = 0
+                except Exception as erreur:
+                    print('Jumia :', str(erreur)[:120])
+                    jumia_bloque += 1
                     compteurs['erreurs'] += 1
             for recherche in recherches_ali:
                 try:
@@ -195,7 +211,8 @@ def main():
     telegram(f"🔭 Veille nouveautés du {aujourdhui} : {compteurs['Jumia SN']} nouveautés Jumia SN, "
              f"{compteurs['AliExpress']} meilleures ventes AliExpress, {compteurs['Shopee']} Shopee, {compteurs['Lazada']} Lazada, "
              f"{compteurs['TikTok']} arrivages TikTok Sénégal "
-             f"(onglet « {ONGLET} »)." + (f" {compteurs['erreurs']} recherche(s) en échec." if compteurs['erreurs'] else ''))
+             f"(onglet « {ONGLET} »)." + (" Jumia bloque la lecture cette semaine." if jumia_bloque >= 2 else '')
+             + (f" {compteurs['familles non lues']} famille(s) non lue(s), temps écoulé." if compteurs['familles non lues'] else '') + (f" {compteurs['erreurs']} recherche(s) en échec." if compteurs['erreurs'] else ''))
 
 
 if __name__ == '__main__':
