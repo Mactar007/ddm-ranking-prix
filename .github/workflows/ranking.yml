@@ -13,6 +13,9 @@ name: Classement Google + prix concurrents
 #
 # Depuis le 2026-10-13 (Mac007, économie de crédits Serper) : 35 produits par jour au lieu
 # de 70, et seulement le rayon Sport (catégorie mère, qui contient toutes ses sous-catégories).
+#
+# Depuis le 2026-12-23 (Mac007) : troisième rayon « Autres rayons » (petit électroménager, maison, auto,
+# high-tech…), que les deux premiers laissaient de côté. Tour complet : Autres rayons → Gros électroménager → Sport.
 on:
   schedule:
     - cron: '0 4 * * *'
